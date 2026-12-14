@@ -1,11 +1,43 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { sheetsApi, type Activity, type LinkRecord } from './lib/sheets-api';
+import { endpoint, createSheetsApi, sheetsApi, type Activity, type LinkRecord } from './lib/sheets-api';
 import { activityCsv, classify, makeVisitorInfo, trackingUrl } from './lib/analytics';
 import './style.css';
 import { createRedirectRequest } from './lib/redirect';
 
-function Dashboard() {
+function Owner() {
+  const [credential, setCredential] = useState('');
+  const [error, setError] = useState('');
+  const target = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let active = true;
+    const script = document.createElement('script');
+    const fail = () => { if (active) setError('Owner login unavailable. Check the Apps Script deployment and Google client configuration.'); };
+    fetch(endpoint + '?action=health', {credentials:'omit', signal:AbortSignal.timeout(15000)})
+      .then(res => res.json()).then(({data}) => {
+        if (!active) return;
+        if (data?.version !== 5 || !data.clientId) return fail();
+        script.src = 'https://accounts.google.com/gsi/client';
+        script.onerror = fail;
+        script.onload = () => {
+          if (!active) return;
+          const gis = (window as any).google.accounts.id;
+          gis.initialize({client_id:data.clientId, callback:(r:{credential:string}) => {
+            if (active) setCredential(r.credential);
+          }});
+          gis.renderButton(target.current, {theme:'outline',size:'large'});
+        };
+        document.head.append(script);
+      }).catch(fail);
+    return () => { active = false; script.remove(); };
+  }, []);
+  const api = React.useMemo(() => createSheetsApi(endpoint, fetch, credential), [credential]);
+  return credential ? <Dashboard sheetsApi={api}/> : <main><section className="panel narrow">
+    <h1>LinkScope</h1><p>Sign in with the owner’s Google account.</p><div ref={target}/>
+    <p role="status">{error}</p><a href="privacy.html">Tracking privacy</a></section></main>;
+}
+
+function Dashboard({sheetsApi}: {sheetsApi: ReturnType<typeof createSheetsApi>}) {
   const [links, setLinks] = useState<LinkRecord[]>([]);
   const [label, setLabel] = useState('');
   const [url, setUrl] = useState('');
@@ -42,7 +74,7 @@ function Dashboard() {
     setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
   }
 
-  return <><header><a className="brand" href={import.meta.env.BASE_URL}>↗ Link<span>Scope</span></a><span className="header-note">A clearer picture of every click</span></header><main>
+  return <><header><a className="brand" href={import.meta.env.BASE_URL}>↗ Link<span>Scope</span></a><button onClick={() => location.reload()}>End session</button></header><main>
     <>
       <div className="eyebrow">LINK ANALYTICS</div><h1>Every link has a story.</h1><p>Create a custom link. See when people open your links.</p>
       <div className="stats"><div className="stat"><strong>{links.length}</strong><span>Active links</span></div><div className="stat"><strong>{links.reduce((n, l) => n + l.clicks, 0)}</strong><span>Tracked clicks</span></div><div className="stat"><strong>{links.reduce((n, l) => n + l.unique, 0)}</strong><span>Estimated uniques across links*</span></div></div>
@@ -72,11 +104,11 @@ function TrackedRedirect({ id }: { id: string }) {
     return () => { active = false; };
   }, [id, attempt]);
   // No intermediate branded page or extra click; render only when navigation fails.
-  if (!error) return null;
+  if (!error) return <main>Redirecting… This link counts visits using a random browser ID. <a href="privacy.html">Privacy</a></main>;
   return <main><section className="panel narrow"><h1>Unable to open link</h1><p role="alert">{error}</p><button onClick={() => setAttempt(n => n + 1)}>Try again</button></section></main>;
 }
 function App() {
   const id = new URLSearchParams(location.search).get('r');
-  return id ? <TrackedRedirect key={id} id={id}/> : <Dashboard/>;
+  return id ? <TrackedRedirect key={id} id={id}/> : <Owner/>;
 }
 createRoot(document.getElementById('root')!).render(<React.StrictMode><App/></React.StrictMode>);

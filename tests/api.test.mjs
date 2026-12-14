@@ -48,3 +48,13 @@ test('automatic redirect falls back when logging fails and rejects unsafe destin
   const resolve=createRedirectRequest('test',{},async()=>{throw Error('logging unavailable')},async()=>({url:'https://example.com/fallback'}));assert.equal(await resolve(),'https://example.com/fallback');
   const invalid=createRedirectRequest('test',{},async()=>({url:'javascript:alert(1)'}),async()=>({url:'https://example.com'}));await assert.rejects(invalid(),/Invalid destination/);
 });
+
+test('owner credential stays out of both public operations', async () => {
+  const bodies = [];
+  const api = createSheetsApi(DEFAULT_SCRIPT_URL, async (_, init) => {
+    bodies.push(JSON.parse(init.body));
+    return Response.json({success:true,data:[]});
+  }, 'fixture');
+  await api.dashboard(); await api.link('abc'); await api.record('abc', {});
+  assert.deepEqual(bodies.map(b => b.credential), ['fixture',undefined,undefined]);
+});

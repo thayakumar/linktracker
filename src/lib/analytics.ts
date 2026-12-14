@@ -15,8 +15,7 @@ export function makeVisitorInfo(): VisitorInfo {
     if (old && /^[a-f0-9-]{16,80}$/i.test(old)) visitorId = old;
     localStorage.setItem(key, visitorId); persistent = localStorage.getItem(key) === visitorId;
   } catch { /* Without storage, count each visit independently. */ }
-  let timezone = 'Unavailable'; try { timezone = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { /* Optional browser field. */ }
-  return { visitorId, eventId: crypto.randomUUID(), persistent, ua: navigator.userAgent || '', platform: navigator.platform || '', language: navigator.language || '', timezone, screen: `${screen.width}×${screen.height} @${window.devicePixelRatio}` };
+  return { visitorId, eventId: crypto.randomUUID(), persistent, ua: /bot|crawler|spider|headless|preview/i.test(navigator.userAgent) ? 'bot' : '', platform: '', language: '', timezone: '', screen: '' };
 }
 export function activityCsv(rows: Activity[]): string {
   const keys: (keyof Activity)[] = ['time', 'identity', 'userAgent', 'platform', 'language', 'timezone', 'screen', 'bot', 'ip'];

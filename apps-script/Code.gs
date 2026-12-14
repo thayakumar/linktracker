@@ -1,14 +1,14 @@
 /* LinkScope JSON API — only Code.gs is needed. Frontend runs on GitHub Pages. */
-const SPREADSHEET_ID = '1eJcZCHT2Yw3C0voFxr265Kfsj2Ic0oV6IFz4Hk-R_zk';
+function sheetId_() { const id = PropertiesService.getScriptProperties().getProperty('SHEET_ID'); if (!id) throw new Error('Missing sheet configuration.'); return id; }
 const LINK_HEADERS_ = ['id', 'label', 'destination', 'created_utc'];
 const CLICK_HEADERS_ = ['event_id', 'link_id', 'timestamp_utc', 'visitor_hash', 'identity_quality', 'user_agent', 'platform', 'language', 'timezone', 'screen', 'likely_bot', 'ip_address'];
 const MAX_ROWS_ = 50000;
 
-// Initialization runs automatically on the first dashboard request. No password is needed.
+// Initialize from the editor or the first authorized dashboard request.
 function setup() {
   config_();
   locked_(function () {
-    const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+    const ss = SpreadsheetApp.openById(sheetId_());
     [['Links', LINK_HEADERS_], ['Clicks', CLICK_HEADERS_]].forEach(function (pair) {
       let s = ss.getSheetByName(pair[0]);
       if (!s) s = ss.insertSheet(pair[0]);
@@ -22,11 +22,28 @@ function setup() {
   });
   return 'Ready: Links and Clicks tabs verified. Existing tabs were preserved.';
 }
-// Personal-use version: all API operations are public, as requested.
+// Only the two public operations may skip identity verification.
+function owner_(token) {
+  const props = PropertiesService.getScriptProperties();
+  const audience = props.getProperty('GOOGLE_CLIENT_ID');
+  const owners = (props.getProperty('OWNER_EMAILS') || '').toLowerCase().split(',').map(x => x.trim()).filter(Boolean);
+  if (!audience || !owners.length || typeof token !== 'string' || !/^[A-Za-z0-9_.-]{32,5000}$/.test(token)) return false;
+  try {
+    // Google verifies the signature. Never log the request, response or errors.
+    const res = UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(token),
+      {muteHttpExceptions:true, followRedirects:false});
+    if (res.getResponseCode() !== 200) return false;
+    const claims = JSON.parse(res.getContentText());
+    return ['accounts.google.com','https://accounts.google.com'].includes(claims.iss) &&
+      claims.aud === audience && (!claims.azp || claims.azp === audience) &&
+      Number(claims.exp) > Date.now()/1000 && String(claims.email_verified) === 'true' &&
+      owners.includes(String(claims.email).toLowerCase());
+  } catch (_) { return false; }
+}
 function doGet(e) {
   const action = e && e.parameter && e.parameter.action || 'health';
   if (action !== 'health') return json_({ success: false, error: 'Use POST for this action.' });
-  return json_({ success: true, data: { api: 'linkscope', version: 4 } });
+  return json_({ success: true, data: { api: 'linkscope', version: 5, clientId: PropertiesService.getScriptProperties().getProperty("GOOGLE_CLIENT_ID") || "" } });
 }
 function doPost(e) {
   try {
@@ -34,6 +51,10 @@ function doPost(e) {
     if (raw.length > 12000) throw new Error('Request too large.');
     const p = JSON.parse(raw);
     if (!p || typeof p !== 'object' || Array.isArray(p)) throw new Error('Invalid request.');
+    const isPublic = p.action === 'getLink' || p.action === 'recordClick';
+    if (!isPublic && !owner_(p.credential)) return json_({success:false,error:'Owner authorization required. Reload to authenticate.'});
+    if (!['getAll','createLink'].includes(p.action) &&
+        (typeof p.id !== 'string' || !/^[a-zA-Z0-9_-]{3,60}$/.test(p.id))) throw new Error('Invalid alias.');
     let data;
     switch (p.action) {
       case 'getAll': setup(); data = getDashboard(); break;
@@ -45,14 +66,14 @@ function doPost(e) {
       default: throw new Error('Unknown action.');
     }
     return json_({ success: true, data: data });
-  } catch (error) { return json_({ success: false, error: String(error.message || error) }); }
+  } catch (error) { return json_({ success: false, error: 'Request failed. Check the alias, destination and service configuration.' }); }
 }
 function json_(data) { return ContentService.createTextOutput(JSON.stringify(data)).setMimeType(ContentService.MimeType.JSON); }
 function getLink_(id) {
   return locked_(function () {
     const row = rows_('Links', LINK_HEADERS_).find(function (l) { return String(l[0]) === String(id); });
     if (!row) throw new Error('This tracking link is unavailable.');
-    return { id: row[0], label: untext_(row[1]), url: validUrl_(row[2]) };
+    return { url: validUrl_(row[2]) };
   });
 }
 function getDashboard() {
@@ -93,7 +114,7 @@ function getActivity(id) {
 }
 function deleteLink(id) {
   return locked_(function () {
-    const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+    const ss = SpreadsheetApp.openById(sheetId_());
     [['Links', LINK_HEADERS_, 0], ['Clicks', CLICK_HEADERS_, 1]].forEach(function (spec) {
       const data = rows_(spec[0], spec[1]);
       const sheet = ss.getSheetByName(spec[0]);
@@ -102,7 +123,7 @@ function deleteLink(id) {
     return true;
   });
 }
-// Public function. Called only after the visitor chooses Continue.
+// Automatic redirect with retry deduplication.
 function recordClick(id, info) {
   const cfg = config_();
   info = info || {};
@@ -117,7 +138,13 @@ function recordClick(id, info) {
     const data = rows_('Clicks', CLICK_HEADERS_);
     // Idempotent retries: a browser retry does not create another click.
     if (!data.some(function (c) { return String(c[0]) === event && String(c[1]) === String(id); })) {
-      append_('Clicks', [event, String(id), new Date().toISOString(), hash_(String(id) + ':' + visitor, cfg.secret), info.persistent === true ? 'browser-storage estimate' : 'per-visit fallback', text_(ua), text_(String(info.platform || '').slice(0, 100)), text_(String(info.language || '').slice(0, 100)), text_(String(info.timezone || '').slice(0, 100)), text_(String(info.screen || '').slice(0, 80)), /bot|crawler|spider|headless|preview/i.test(ua) ? 'true' : 'false', 'Unavailable in Apps Script']);
+      // Best-effort burst control under the existing write lock. Keep redirects working.
+      const cache = CacheService.getScriptCache();
+      const key = 'events:' + id + ':' + Math.floor(Date.now()/60000);
+      const count = Number(cache.get(key) || 0);
+      if (count >= 120) return { url: url };
+      cache.put(key, String(count + 1), 65);
+      append_('Clicks', [event, String(id), new Date().toISOString(), hash_(String(id) + ':' + visitor, cfg.secret), info.persistent === true ? 'browser-storage estimate' : 'per-visit fallback', '', '', '', '', '', /bot|crawler|spider|headless|preview/i.test(ua) ? 'true' : 'false', 'Unavailable in Apps Script']);
     }
     return { url: url };
   });
@@ -132,7 +159,7 @@ function hash_(value, secret) { return Utilities.computeHmacSha256Signature(valu
 function locked_(fn) { const lock = LockService.getScriptLock(); lock.waitLock(20000); try { return fn(); } finally { lock.releaseLock(); } }
 function validate_(s, headers) { const actual = s.getRange(1, 1, 1, headers.length).getValues()[0]; if (actual.join('\0') !== headers.join('\0')) throw new Error('Unexpected headers in ' + s.getName() + '. No data was overwritten.'); }
 function rows_(name, headers) {
-  const s = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(name);
+  const s = SpreadsheetApp.openById(sheetId_()).getSheetByName(name);
   if (!s) throw new Error('Run setup in the Apps Script editor first.');
   validate_(s, headers);
   const count = s.getLastRow() - 1;
@@ -140,7 +167,7 @@ function rows_(name, headers) {
   return count > 0 ? s.getRange(2, 1, count, headers.length).getValues().map(function (row) { return row.map(function (value) { return value instanceof Date ? value.toISOString() : value; }); }) : [];
 }
 function append_(name, row) {
-  const s = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(name);
+  const s = SpreadsheetApp.openById(sheetId_()).getSheetByName(name);
   if (s.getLastRow() >= MAX_ROWS_ + 1) throw new Error('Archive old records before continuing (50,000-row limit).');
   s.appendRow(row);
   SpreadsheetApp.flush();

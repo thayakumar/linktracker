@@ -2,13 +2,13 @@ export const DEFAULT_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyEYH
 export type LinkRecord = { id: string; label: string; url: string; created: string; clicks: number; bots: number; unique: number };
 export type Activity = { time: string; identity: string; userAgent: string; platform: string; language: string; timezone: string; screen: string; bot: boolean; ip: string };
 export type VisitorInfo = { visitorId: string; eventId: string; persistent: boolean; ua: string; platform: string; language: string; timezone: string; screen: string };
-export function createSheetsApi(scriptUrl: string, fetcher: typeof fetch = fetch) {
+export function createSheetsApi(scriptUrl: string, fetcher: typeof fetch = fetch, credential = '') {
   async function request<T>(action: string, payload: Record<string, unknown> = {}): Promise<T> {
     if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(scriptUrl)) throw new Error('Configure a valid Google Apps Script /exec URL.');
     let response: Response;
     try {
       // A string body uses text/plain. No application/json header or CORS preflight.
-      response = await fetcher(scriptUrl, { method: 'POST', body: JSON.stringify({ action, ...payload }), credentials: 'omit', redirect: 'follow', signal: AbortSignal.timeout(25000) });
+      response = await fetcher(scriptUrl, { method: 'POST', body: JSON.stringify({ action, ...payload, ...(!['getLink','recordClick'].includes(action) && credential ? { credential } : {}) }), credentials: 'omit', redirect: 'follow', signal: AbortSignal.timeout(25000) });
     } catch {
       throw new Error('Could not reach Apps Script. Check your connection and that its web app is deployed for Anyone. Retry if needed.');
     }
@@ -27,8 +27,9 @@ export function createSheetsApi(scriptUrl: string, fetcher: typeof fetch = fetch
     create: (input: { label: string; url: string; alias: string }) => request<{ id: string }>('createLink', { input }),
     activity: (id: string) => request<Activity[]>('getActivity', { id }),
     delete: (id: string) => request<boolean>('deleteLink', { id }),
-    link: (id: string) => request<{ id: string; label: string; url: string }>('getLink', { id }),
+    link: (id: string) => request<{ url: string }>('getLink', { id }),
     record: (id: string, info: VisitorInfo) => request<{ url: string }>('recordClick', { id, info }),
   };
 }
-export const sheetsApi = createSheetsApi(import.meta.env.VITE_GOOGLE_SCRIPT_URL || DEFAULT_SCRIPT_URL);
+export const endpoint = import.meta.env.VITE_GOOGLE_SCRIPT_URL || DEFAULT_SCRIPT_URL;
+export const sheetsApi = createSheetsApi(endpoint);
